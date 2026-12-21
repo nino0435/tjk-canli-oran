@@ -23,6 +23,7 @@ from tjk_canli.live_odds import (
 
 XHR_HEADERS = {"X-Requested-With": "XMLHttpRequest"}
 CITY_REFRESH_SEC = 1800
+STARTUP_RETRY_DELAYS = (15, 30, 60, 120)
 
 
 def runtime_exceeded(start_monotonic, now_monotonic, max_min):
@@ -33,13 +34,32 @@ def runtime_exceeded(start_monotonic, now_monotonic, max_min):
 
 
 def _fetch_cities(date_str):
-    st, body = get(day_program_url(date_str), tries=2, timeout=15)
+    st, body = get(day_program_url(date_str), tries=3, timeout=25)
     time.sleep(DELAY)
     if st == 404:
         return []
     if st != 200 or not body:
         raise RuntimeError(f"gün sayfası alınamadı (HTTP {st}, {len(body)} B)")
     return parse_cities(body.decode("utf-8", "replace"))
+
+
+def _fetch_cities_startup(date_str, start_mono, max_min):
+    total = 1 + len(STARTUP_RETRY_DELAYS)
+    for idx in range(total):
+        try:
+            return _fetch_cities(date_str)
+        except Exception as exc:
+            if idx >= len(STARTUP_RETRY_DELAYS) or runtime_exceeded(start_mono, time.monotonic(), max_min):
+                raise
+            wait = _cap_sleep(STARTUP_RETRY_DELAYS[idx], start_mono, time.monotonic(), max_min)
+            if wait <= 0:
+                raise
+            now_hms = datetime.datetime.now(IST_TZ).strftime("%H:%M:%S")
+            print(
+                f"[{now_hms}] başlangıç denemesi {idx + 1}/{total} başarısız ({date_str}): {exc}; {wait:g}s bekleniyor",
+                flush=True,
+            )
+            time.sleep(wait)
 
 
 def _format_next_race(known_races, now_dt, date_str):
@@ -81,7 +101,7 @@ def main(argv=None):
     date_str = args.date or datetime.datetime.now(IST_TZ).date().isoformat()
 
     try:
-        cities = _fetch_cities(date_str)
+        cities = _fetch_cities_startup(date_str, start_mono, args.max_runtime_min)
     except Exception as exc:
         now_hms = datetime.datetime.now(IST_TZ).strftime("%H:%M:%S")
         print(f"[{now_hms}] başlangıç hatası ({date_str}): {exc}", flush=True)

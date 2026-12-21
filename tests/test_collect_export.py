@@ -338,3 +338,47 @@ def test_export_rows_state_advances_only_after_success(tmp_path, monkeypatch):
     retry_rows = _read_gz_csv(written_retry[0])
     assert len(retry_rows) == 2
     assert retry_rows[1][3] == "3.6"
+
+
+def test_collect_startup_recovers_from_transient_errors(tmp_path, monkeypatch, capsys):
+    sleeps = []
+    attempts = {"n": 0}
+
+    def fake_fetch(date_str):
+        attempts["n"] += 1
+        if attempts["n"] <= 2:
+            raise RuntimeError("gün sayfası alınamadı (HTTP None, 0 B)")
+        return []
+
+    monkeypatch.setattr(collect, "_fetch_cities", fake_fetch)
+    monkeypatch.setattr(collect.time, "sleep", lambda s: sleeps.append(s))
+
+    db_file = tmp_path / "live.db"
+    rc = collect.main(["--db", str(db_file), "--date", "2026-12-21"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert attempts["n"] == 3
+    assert sleeps == [15, 30]
+    assert "başlangıç denemesi 1/5 başarısız" in out
+    assert "başlangıç denemesi 2/5 başarısız" in out
+    assert "bugün yarış programı yok" in out
+
+
+def test_collect_startup_exhausts_retries_and_returns_one(tmp_path, monkeypatch, capsys):
+    sleeps = []
+    attempts = {"n": 0}
+
+    def always_fail(date_str):
+        attempts["n"] += 1
+        raise RuntimeError("gün sayfası alınamadı (HTTP None, 0 B)")
+
+    monkeypatch.setattr(collect, "_fetch_cities", always_fail)
+    monkeypatch.setattr(collect.time, "sleep", lambda s: sleeps.append(s))
+
+    db_file = tmp_path / "live.db"
+    rc = collect.main(["--db", str(db_file), "--date", "2026-12-21"])
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert attempts["n"] == 1 + len(collect.STARTUP_RETRY_DELAYS)
+    assert sleeps == list(collect.STARTUP_RETRY_DELAYS)
+    assert "başlangıç hatası (2026-12-21)" in out
